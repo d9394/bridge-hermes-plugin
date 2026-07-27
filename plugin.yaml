@@ -1,0 +1,30 @@
+name: bridge
+label: iLink Bridge
+kind: platform
+version: 1.1.0
+description: >
+  iLink Bridge platform adapter for Hermes Agent.
+  Connects to iLink Bridge via WebSocket to send/receive messages.
+author: Custom
+requires_env:
+  - name: BRIDGE_TOKEN
+    description: "iLink Bridge 的 App 访问凭证 (Secret)"
+    prompt: "Bridge App Secret"
+    password: true
+optional_env:
+  - name: BRIDGE_WS_URL
+    description: "iLink Bridge WebSocket 服务地址 (ws://host:port/ws/downstream)"
+    prompt: "Bridge WebSocket URL"
+    password: false
+  - name: BRIDGE_APP_ID
+    description: "iLink Bridge 分配的 App ID (默认 hermes_k30)"
+    prompt: "Bridge App ID"
+    password: false
+  - name: BRIDGE_ALLOW_ALL_USERS
+    description: "是否允许任何外部用户触发 Bot (true/false)"
+    prompt: "Allow all users? (true/false)"
+    password: false
+  - name: BRIDGE_HOME_CHANNEL
+    description: "默认的定时任务通知投递 Chat ID"
+    prompt: "Home channel ID"
+    password: false
