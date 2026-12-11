@@ -84,6 +84,8 @@ class BridgeAdapter(BasePlatformAdapter):
     _MAX_RECONNECT_ATTEMPTS = 50
     _BASE_DELAY = 1.0
     _MAX_DELAY = 30.0
+    _SLOW_DELAY_BASE = 30.0
+    _SLOW_DELAY_MAX = 86400.0
 
     def __init__(self, config: PlatformConfig):
         # 【关键修复 2026-11-16】平台身份必须是真正的 Platform 枚举成员。
@@ -114,6 +116,7 @@ class BridgeAdapter(BasePlatformAdapter):
         self._receive_task: Optional[asyncio.Task] = None
         self._heartbeat_task: Optional[asyncio.Task] = None
         self._reconnect_attempts: int = 0
+        self._slow_reconnect_attempts: int = 0
         self._conn = False
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
@@ -141,6 +144,7 @@ class BridgeAdapter(BasePlatformAdapter):
                     session_id = data.get("session_id", "")
                     logger.info("[bridge] Connected successfully, session=%s", session_id)
                     self._reconnect_attempts = 0
+                    self._slow_reconnect_attempts = 0
                     self._conn = True
                     self._receive_task = asyncio.create_task(self._receive_loop())
                     self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
@@ -433,13 +437,19 @@ class BridgeAdapter(BasePlatformAdapter):
 
     async def _reconnect(self) -> None:
         if self._reconnect_attempts >= self._MAX_RECONNECT_ATTEMPTS:
-            # Exhausted fast retries: keep trying slowly instead of giving up forever,
-            # otherwise a temporary outage (e.g. DNS/bridge restart) kills the link for good.
-            logger.warning(
-                "[bridge] Reconnect attempts exhausted (%d), switching to slow retry every %.0fs",
-                self._MAX_RECONNECT_ATTEMPTS, self._MAX_DELAY,
+            # Exhausted fast retries: keep trying forever with exponential slow backoff
+            # (30s doubling up to one day), otherwise a temporary outage (e.g. DNS/bridge
+            # restart) would kill the link for good.
+            self._slow_reconnect_attempts += 1
+            delay = min(
+                self._SLOW_DELAY_BASE * (2 ** (self._slow_reconnect_attempts - 1)),
+                self._SLOW_DELAY_MAX,
             )
-            await asyncio.sleep(self._MAX_DELAY)
+            logger.warning(
+                "[bridge] Reconnect attempts exhausted (%d), slow retry #%d in %.0fs",
+                self._MAX_RECONNECT_ATTEMPTS, self._slow_reconnect_attempts, delay,
+            )
+            await asyncio.sleep(delay)
             if await self.connect():
                 return
             asyncio.create_task(self._reconnect())
