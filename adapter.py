@@ -20,7 +20,7 @@ except ImportError:
     aiohttp = None
     AIOHTTP_AVAILABLE = False
 
-from gateway.config import PlatformConfig
+from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import (
     BasePlatformAdapter,
     MessageEvent,
@@ -29,26 +29,6 @@ from gateway.platforms.base import (
     cache_image_from_url,
     safe_url_for_log,
 )
-
-
-class PlatformFakeEnum:
-    def __init__(self, val: str):
-        self._val = val
-
-    @property
-    def value(self) -> str:
-        return self._val
-
-    def __str__(self) -> str:
-        return self._val
-
-    def __eq__(self, other: Any) -> bool:
-        if isinstance(other, PlatformFakeEnum):
-            return self._val == other._val
-        return str(other) == self._val
-
-    def __hash__(self) -> int:
-        return hash(self._val)
 
 
 def _load_dotenv():
@@ -106,9 +86,17 @@ class BridgeAdapter(BasePlatformAdapter):
     _MAX_DELAY = 30.0
 
     def __init__(self, config: PlatformConfig):
-        fake_platform = PlatformFakeEnum("bridge")
-        super().__init__(config, fake_platform)
-        self.platform = fake_platform
+        # 【关键修复 2026-11-16】平台身份必须是真正的 Platform 枚举成员。
+        # 旧代码用 PlatformFakeEnum("bridge") 伪装：与真 Platform 成员既不相等也
+        # 不哈希相同 → gateway 升级后 session_ingress_context._binding() 以真枚举
+        # 查 runner.adapters 落空 → 每条 bridge 入站消息 RuntimeStoreError('not_found')。
+        # Platform._missing_ + platform_registry 为已注册插件平台生成稳定伪成员。
+        if hasattr(Platform, "BRIDGE"):
+            platform_identity = Platform.BRIDGE
+        else:
+            platform_identity = Platform("bridge")
+        super().__init__(config, platform_identity)
+        self.platform = platform_identity
 
         ws_url = (config.extra.get("ws_url") or os.getenv("BRIDGE_WS_URL", "")).rstrip("/")
         if not ws_url:
@@ -445,9 +433,16 @@ class BridgeAdapter(BasePlatformAdapter):
 
     async def _reconnect(self) -> None:
         if self._reconnect_attempts >= self._MAX_RECONNECT_ATTEMPTS:
-            msg = f"Reconnection exhausted after {self._MAX_RECONNECT_ATTEMPTS} attempts"
-            logger.error("[bridge] %s", msg)
-            self._set_fatal_error("bridge_reconnect", msg, retryable=True)
+            # Exhausted fast retries: keep trying slowly instead of giving up forever,
+            # otherwise a temporary outage (e.g. DNS/bridge restart) kills the link for good.
+            logger.warning(
+                "[bridge] Reconnect attempts exhausted (%d), switching to slow retry every %.0fs",
+                self._MAX_RECONNECT_ATTEMPTS, self._MAX_DELAY,
+            )
+            await asyncio.sleep(self._MAX_DELAY)
+            if await self.connect():
+                return
+            asyncio.create_task(self._reconnect())
             return
 
         self._reconnect_attempts += 1
